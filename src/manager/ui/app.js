@@ -25,6 +25,18 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&":
 const CYAN = [94, 246, 255];
 const ICON = 512;
 
+// iHeart has a separate station catalogue for each of these countries
+const COUNTRIES = [
+  { code: "us", name: "USA", examples: ["Z100", "102.7 KIIS FM", "New York rock", "Power 105.1"] },
+  { code: "ca", name: "Canada", examples: ["boom 97.3", "Z95.3", "Toronto", "Country"] },
+  { code: "au", name: "Australia", examples: ["KIIS 1065", "Mix 106.3", "Sydney", "Gold"] },
+  { code: "nz", name: "New Zealand", examples: ["ZM", "Newstalk ZB", "Radio Hauraki", "The Hits"] },
+  { code: "mx", name: "Mexico", examples: ["Exa", "Stereo Cristal", "Radio Formula", "Puebla"] },
+];
+const countryOf = (code) => COUNTRIES.find((c) => c.code === code) || COUNTRIES[0];
+let country = COUNTRIES[0];
+try { country = countryOf(localStorage.getItem("country")); } catch (e) { }
+
 const state = {
   status: null,
   stations: [],
@@ -219,12 +231,15 @@ async function search(q) {
   showView("search");
   const box = $("results");
   box.innerHTML = `<div class="empty"><div class="spinner" style="margin:0 auto"></div><div class="empty-text">SCANNING FREQUENCIES...</div></div>`;
-  footer("SEARCHING IHEARTRADIO FOR " + q.toUpperCase());
+  const from = country;
+  footer("SEARCHING IHEARTRADIO " + from.name.toUpperCase() + " FOR " + q.toUpperCase());
   let res;
-  try { res = await rpc("search", { q }); }
-  catch (e) { box.innerHTML = `<div class="empty"><div class="empty-title">NO SIGNAL</div><div class="empty-text">${esc(e.message)}</div></div>`; footer("READY"); return; }
+  try { res = await rpc("search", { q, country: from.code }); if (from !== country) return; }
+  catch (e) {
+    if (from !== country) return;
+    box.innerHTML = `<div class="empty"><div class="empty-title">NO SIGNAL</div><div class="empty-text">${esc(e.message)}</div></div>`; footer("READY"); return; }
   footer(res.length + " STATIONS FOUND");
-  if (!res.length) { box.innerHTML = `<div class="empty"><div class="empty-title">NO STATIONS</div><div class="empty-text">Nothing on iHeartRadio matches "${esc(q)}". Try call letters (WHTZ) or a city.</div></div>`; return; }
+  if (!res.length) { box.innerHTML = `<div class="empty"><div class="empty-title">NO STATIONS</div><div class="empty-text">Nothing on iHeartRadio matches "${esc(q)}". Try the call letters, a city, or another country.</div></div>`; return; }
   box.innerHTML = "";
   for (const r of res) {
     const el = document.createElement("div");
@@ -235,13 +250,42 @@ async function search(q) {
       <div class="cg">${esc(r.genre || "")}</div></div>`;
     el.onclick = () => {
       const inst = state.stations.find((s) => s.id === String(r.id));
-      inst ? openStation(inst) : newStation(r.id);
+      inst ? openStation(inst) : newStation(r.id, from.code);
     };
     box.appendChild(el);
   }
 }
 
+function renderCountries() {
+  $("countries").innerHTML = COUNTRIES.map((c) => `<button type="button" data-c="${c.code}" class="${c === country ? "sel" : ""}">${esc(c.name.toUpperCase())}</button>`).join("");
+  $("countries").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => pickCountry(countryOf(b.dataset.c))));
+  $("examples").innerHTML = "e.g. " + country.examples.map((e) => `<a data-q="${esc(e)}">${esc(e.toUpperCase())}</a>`).join(" · ");
+  $("examples").querySelectorAll("a").forEach((a) => a.addEventListener("click", () => search(a.dataset.q)));
+}
+
+function pickCountry(c) {
+  if (c === country) return;
+  country = c;
+  try { localStorage.setItem("country", c.code); } catch (e) { }
+  renderCountries();
+  search($("searchInput").value);   // the same words in the new country
+}
+
 // ------------------------------------------------------------------ setup / edit (right)
+// does the station play from here?
+async function checkStream(s) {
+  const show = (cls, text) => { if (state.setup === s) { $("stream").className = "stream " + cls; $("stream").textContent = text; } };
+  show("", "Checking the stream...");
+  let r;
+  try { r = await rpc("check", { id: s.id, country: s.country }); } catch (e) { show("", ""); return; }
+  // Canadian stations can answer listeners abroad without playing for them: the check can't tell
+  if (r === "ok") return show("ok", s.country === "ca"
+    ? "Stream found. Canadian stations may only play in Canada." : "Stream works.");
+  show("bad", r === "refused" ? "The station refuses connections from here. It may only play in its own country."
+    : "The stream doesn't answer right now. It may be back later.");
+  if (state.setup === s && s.mode === "new") $("saveBtn").textContent = "INSTALL ANYWAY";
+}
+
 function setupFields(s) {
   $("fName").value = s.name || "";
   $("fFm").value = s.fm || "";
@@ -272,16 +316,17 @@ function updatePreviewText() {
   $("rpList").innerHTML = slice.map((x) => `<div class="rp-item ${x.me ? "sel" : ""}">${x.me ? '<span class="eq"><i style="height:35%"></i><i style="height:65%"></i><i style="height:100%"></i></span>' : ""}${esc(x.n)}</div>`).join("");
 }
 
-async function newStation(id) {
+async function newStation(id, from) {
   state.selectedId = null; renderStations();
-  state.setup = { mode: "new", id: String(id), gap: 3, invert: false, volume: 1, name: "", fm: "" };
+  state.setup = { mode: "new", id: String(id), country: from, gap: 3, invert: false, volume: 1, name: "", fm: "" };
   openSetupView("NEW STATION");
+  checkStream(state.setup);
   $("logoBusy").classList.remove("hidden");
   footer("TUNING IN TO STATION " + id);
   try {
-    const st = await rpc("station", { id });
+    const st = await rpc("station", { id, country: from });
     Object.assign(state.setup, { name: st.displayName, fm: st.fm, callLetters: st.callLetters, source: st.logo, info: st });
-    $("setupMeta").textContent = [st.callLetters, st.city, st.description].filter(Boolean).join(" · ").toUpperCase().slice(0, 90);
+    $("setupMeta").textContent = [st.callLetters, st.city, from !== "us" ? countryOf(from).name : "", st.description].filter(Boolean).join(" · ").toUpperCase().slice(0, 90);
     setupFields(state.setup);
     if (!st.hasStream) toast("NO STREAM", "iHeart lists no live stream for this station: it may not play.", true);
     if (st.logo) await processLogo(st.logo); else noLogoMode();
@@ -297,19 +342,20 @@ async function openStation(s) {
   state.selectedId = s.id; renderStations();
   let saved = {};
   try { saved = s.logoSettings ? JSON.parse(s.logoSettings) : {}; } catch (e) { }
-  state.setup = { mode: "edit", id: s.id, name: s.displayName, fm: s.fm, volume: s.volume, gap: saved.gap != null ? saved.gap : 3,
+  state.setup = { mode: "edit", id: s.id, country: s.country, name: s.displayName, fm: s.fm, volume: s.volume, gap: saved.gap != null ? saved.gap : 3,
     invert: !!saved.invert, savedKey: saved.key, keepLogo: !!s.logo, savedAlpha: s.logo ? await alphaFromPng(s.logo, ICON) : null };
   openSetupView("EDIT STATION");
+  checkStream(state.setup);
   setupFields(state.setup);
   $("setupMeta").textContent = "IHEART STATION " + s.id;
   // show the installed logo right away; load the original for re-styling in the background
   drawIcon($("previewCanvas"), state.setup.savedAlpha, ICON, true);
   $("styles").innerHTML = `<div class="fine">${s.logo ? "Current logo shown. Loading the original logo to change its style..." : "No logo yet. Loading the station logo..."}</div>`;
   try {
-    const st = await rpc("station", { id: s.id });
+    const st = await rpc("station", { id: s.id, country: s.country });
     if (state.setup.id !== s.id) return;
     state.setup.callLetters = st.callLetters;
-    $("setupMeta").textContent = [st.callLetters, st.city].filter(Boolean).join(" · ").toUpperCase();
+    $("setupMeta").textContent = [st.callLetters, st.city, s.country !== "us" ? countryOf(s.country).name : ""].filter(Boolean).join(" · ").toUpperCase();
     if (st.logo && saved.source !== "custom") await processLogo(st.logo, true);
     else $("styles").innerHTML = `<div class="fine">${saved.source === "custom" ? "This station uses your own image. Pick USE MY OWN IMAGE to change it." : "iHeart has no logo for this station."}</div>`;
   } catch (e) {
@@ -408,7 +454,7 @@ async function save() {
   const name = $("fName").value.trim();
   if (!name) { toast("NAME NEEDED", "Give the station a name.", true); $("fName").focus(); return; }
   const params = {
-    id: s.id, displayName: name, fm: parseFloat($("fFm").value) || 0, volume: parseFloat($("fVol").value) || 1,
+    id: s.id, country: s.country, displayName: name, fm: parseFloat($("fFm").value) || 0, volume: parseFloat($("fVol").value) || 1,
     callLetters: s.callLetters || "", icon: "", removeIcon: false, logoSettings: "",
   };
   if (s.noLogo) params.removeIcon = true;
@@ -463,7 +509,7 @@ async function remove() {
 
 // ------------------------------------------------------------------ wiring
 $("searchForm").addEventListener("submit", (e) => { e.preventDefault(); search($("searchInput").value); });
-document.querySelectorAll(".hint a").forEach((a) => a.addEventListener("click", () => search(a.dataset.q)));
+renderCountries();
 $("addBtn").onclick = () => { state.selectedId = null; renderStations(); showView("search"); $("searchInput").focus(); $("searchInput").select(); };
 $("backBtn").onclick = () => { state.selectedId = null; renderStations(); showView("search"); };
 $("fName").addEventListener("input", updatePreviewText);

@@ -15,19 +15,19 @@ This repository holds the **Station Manager app** and the source code of the who
 
 ## Download the Station Manager app
 
-Only for the *For the Station Manager app* version of the mod. Get **`iHeart Radio Station Manager <version>.zip`**
-from [Releases](../../releases/latest). App and mod versions go together: use the 2.1 app with the 2.1 mod.
+Only for the *For the Station Manager app* version of the mod. Get **`iHeart Radio Windows App <version> (not a mod).zip`**
+from [Releases](../../releases/latest). App and mod versions go together: use the 2.2 app with the 2.2 mod.
 
 The Station Manager is a standalone app, not a mod: don't install it with Vortex.
 
 1. Install the mod from Nexus Mods first (it needs Cyberpunk 2077 2.51, and the Cyber Engine Tweaks, RED4ext and RadioExt
    versions made for it).
-2. Download the Station Manager zip, right-click it > **Extract All**, and extract it anywhere (for example your
+2. Download the Windows App zip, right-click it > **Extract All**, and extract it anywhere (for example your
    Documents folder).
 3. Open the **iHeart Radio Station Manager** folder and run `iHeartRadioManager.exe`. If Windows says
    *"Windows protected your PC"*, click **More info > Run anyway** (that shows for new apps that aren't code-signed).
 4. It finds Cyberpunk 2077 through Steam, GOG or Epic. If it can't, click **SELECT FOLDER** and pick the game folder.
-5. Click **ADD STATION**, search for a station, pick it and click **INSTALL STATION**. Start the game and tune in.
+5. Click **ADD STATION**, pick the country (USA, Canada, Australia, New Zealand or Mexico), search for a station, pick it and click **INSTALL STATION**. Start the game and tune in.
 
 Tip: in Vortex you can add it under *Dashboard > Add Tool* to start it from there.
 

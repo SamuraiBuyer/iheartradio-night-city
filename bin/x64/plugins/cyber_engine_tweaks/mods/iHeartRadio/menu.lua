@@ -34,6 +34,17 @@ local THUMB = 32           -- search result logos (colour), drawn at 2.5x
 local MAX_GAP = 10
 
 -- ------------------------------------------------------------------ state
+-- iHeart has a separate station catalogue for each of these countries
+local COUNTRIES = {
+    { code = "us", name = "USA", examples = { "Z100", "102.7 KIIS FM", "NEW YORK ROCK", "POWER 105.1" } },
+    { code = "ca", name = "CANADA", examples = { "BOOM 97.3", "Z95.3", "TORONTO", "COUNTRY" } },
+    { code = "au", name = "AUSTRALIA", examples = { "KIIS 1065", "MIX 106.3", "SYDNEY", "GOLD" } },
+    { code = "nz", name = "NEW ZEALAND", examples = { "ZM", "NEWSTALK ZB", "RADIO HAURAKI", "THE HITS" } },
+    { code = "mx", name = "MEXICO", examples = { "EXA", "STEREO CRISTAL", "RADIO FORMULA", "PUEBLA" } },
+}
+local COUNTRY_FILE = "data/country.txt"   -- the country picked last
+local country = COUNTRIES[1]
+
 local view = "search"       -- right panel: "search" | "setup"
 local status = nil          -- plugin status, or nil when the plugin isn't there
 local stations = {}         -- installed
@@ -87,7 +98,23 @@ function menu.update()
     end
 end
 
+local function countryOf(code)
+    for _, c in ipairs(COUNTRIES) do if c.code == code then return c end end
+    return COUNTRIES[1]
+end
+
+local countryLoaded = false
+local function loadCountry()
+    if countryLoaded then return end
+    countryLoaded = true
+    local f = io.open(COUNTRY_FILE, "r")
+    if not f then return end
+    country = countryOf((f:read("*a") or ""):match("%a+"))
+    f:close()
+end
+
 local function refresh()
+    loadCountry()
     status = call({ op = "status" })
     local list = call({ op = "list" })
     stations = list and list.stations or {}
@@ -218,11 +245,18 @@ end
 
 local function text(x, y, size, colour, s) ImGui.ImDrawListAddText(dl, size, x, y, u32(colour), s) end
 
+-- the characters of a UTF-8 text (accented letters take two bytes)
+local CHAR = "[%z\1-\127\194-\244][\128-\191]*"
+
+-- upper case, accented Latin letters too (Lua's own only knows A-Z)
+local function upper(s)
+    return (s:upper():gsub("\195([\160-\182\184-\190])", function(c) return "\195" .. string.char(c:byte() - 32) end))
+end
+
 -- letter-spaced text (the app's titles); returns its width
 local function spaced(x, y, size, colour, s, spacing)
     local col, cx = u32(colour), x
-    for i = 1, #s do
-        local ch = s:sub(i, i)
+    for ch in s:gmatch(CHAR) do
         ImGui.ImDrawListAddText(dl, size, cx, y, col, ch)
         cx = cx + textW(ch, size) + spacing
     end
@@ -231,7 +265,7 @@ end
 
 local function spacedW(s, size, spacing)
     local w = 0
-    for i = 1, #s do w = w + textW(s:sub(i, i), size) + spacing end
+    for ch in s:gmatch(CHAR) do w = w + textW(ch, size) + spacing end
     return w - spacing
 end
 
@@ -239,7 +273,7 @@ end
 local function fit(s, size, maxW, spacing)
     local width = spacing and function(t) return spacedW(t, size, spacing) end or function(t) return textW(t, size) end
     if width(s) <= maxW then return s end
-    while #s > 1 and width(s .. "...") > maxW do s = s:sub(1, -2) end
+    while #s > 1 and width(s .. "...") > maxW do s = s:gsub("[\128-\191]*$", ""):sub(1, -2) end
     return s .. "..."
 end
 
@@ -335,8 +369,8 @@ local function styledInput(kind, id, x, y, w, value, a, b, c)
 end
 
 -- ------------------------------------------------------------------ actions
-local function openStation(id, mode, installed)
-    setup = { mode = mode, id = id, loading = true, name = "", fm = 0, volume = 1, callLetters = "", styles = {},
+local function openStation(id, mode, installed, from)
+    setup = { mode = mode, id = id, country = from or (installed and installed.country) or "us", loading = true, name = "", fm = 0, volume = 1, callLetters = "", styles = {},
               choice = "none", gap = 3, invert = false, previews = {}, hasLogo = false, info = "" }
     if installed then
         setup.name, setup.fm, setup.volume = installed.displayName, installed.fm, installed.volume
@@ -345,7 +379,10 @@ local function openStation(id, mode, installed)
     end
     view = "setup"
     notice = nil
-    begin({ op = "station", id = id, gap = 3 }, function(r)
+    local this = setup
+    this.stream = "checking"
+    begin({ op = "check", id = id, country = this.country }, function(r) this.stream = r.ok and r.stream or nil end)
+    begin({ op = "station", id = id, country = this.country, gap = 3 }, function(r)
         if not setup or setup.id ~= id then return end
         setup.loading = false
         if not r.ok then
@@ -355,7 +392,7 @@ local function openStation(id, mode, installed)
         end
         setup.callLetters = r.callLetters or ""
         local parts = {}
-        for _, v in ipairs({ r.callLetters, r.city }) do if v and v ~= "" then parts[#parts + 1] = v end end
+        for _, v in ipairs({ r.callLetters, r.city, setup.country ~= "us" and countryOf(setup.country).name or "" }) do if v and v ~= "" then parts[#parts + 1] = v end end
         setup.info = table.concat(parts, " - ")
         setup.styles = r.styles or {}
         setup.hasLogo = r.hasLogo
@@ -384,7 +421,7 @@ local function save()
     if name == "" then say("Give the station a name.", C.red) return end
     s.saving = true
     local logo = (s.choice == "keep" and "keep") or (s.choice == "none" and "none") or "style"
-    begin({ op = "install", id = s.id, displayName = name, fm = s.fm, volume = s.volume, callLetters = s.callLetters,
+    begin({ op = "install", id = s.id, country = s.country, displayName = name, fm = s.fm, volume = s.volume, callLetters = s.callLetters,
             logo = logo, key = s.choice, gap = s.gap, invert = s.invert }, function(r)
         s.saving = false
         if not r.ok then say(r.error or "Couldn't save the station.", C.red) return end
@@ -415,12 +452,25 @@ local function search(q)
     results = nil
     notice = nil
     view = "search"
-    begin({ op = "search", q = query }, function(r)
+    local from = country
+    begin({ op = "search", q = query, country = from.code }, function(r)
+        if from ~= country then return end   -- another country was picked meanwhile
         searching = false
         if not r.ok then say(r.error or "Search failed.", C.red) results = {} return end
         results = r.stations or {}
-        for _, st in ipairs(results) do loadThumb(st.image) end
+        for _, st in ipairs(results) do st.country = from.code; loadThumb(st.image) end
     end)
+end
+
+local function pickCountry(c)
+    if c == country then return end
+    country = c
+    results = nil
+    searching = false
+    notice = nil
+    local f = io.open(COUNTRY_FILE, "w")
+    if f then f:write(c.code) f:close() end
+    search()   -- the same words in the new country
 end
 
 -- ------------------------------------------------------------------ header and footer
@@ -557,7 +607,20 @@ end
 local function drawSearch(w, h)
     local px, py = ImGui.GetWindowPos()
     titleBox(px + 16, py + 16, "FIND A STATION")
-    spaced(px + w - 16 - spacedW("SOURCE: IHEARTRADIO.COM", F * 0.66, 2), py + 28, F * 0.66, C.muted, "SOURCE: IHEARTRADIO.COM", 2)
+    -- the country, right-aligned (short codes when the window is narrow)
+    local cs, room, total = F * 0.82, w - 32 - spacedW("FIND A STATION", F * 1.15, 3) - 48, 0
+    local full = true
+    for _, c in ipairs(COUNTRIES) do total = total + spacedW(c.name, cs, 2) + 24 + 6 end
+    if total > room then full = false end
+    local cxr = w - 16
+    for i = #COUNTRIES, 1, -1 do
+        local c = COUNTRIES[i]
+        local lab = full and c.name or c.code:upper()
+        local cw = spacedW(lab, cs, 2) + 24
+        cxr = cxr - cw
+        if button("##country" .. c.code, cxr, 18, cw, 30, lab, "ghost", c == country) then pickCountry(c) end
+        cxr = cxr - 6
+    end
 
     -- the search bar: red frame, magnifier, the field, the red SEARCH button
     local bx0, by0, bw = px + 16, py + 70, w - 32 - 150
@@ -579,7 +642,7 @@ local function drawSearch(w, h)
     local ex, ey = px + 16, py + 132
     local w0 = spaced(ex, ey, F * 0.72, C.muted, "e.g.", 1)
     local x = 16 + w0 + 10
-    for i, e in ipairs({ "Z100", "102.7 KIIS FM", "NEW YORK ROCK", "POWER 105.1" }) do
+    for i, e in ipairs(country.examples) do
         local ew = spacedW(e, F * 0.72, 2)
         local clicked, hovered = hit("##ex" .. i, x, 130, ew, 18)
         spaced(px + x, ey, F * 0.72, hovered and C.text or C.cyan, e, 2)
@@ -620,7 +683,7 @@ local function drawSearch(w, h)
                     if type(thumb) == "table" then drawRuns(dl, thumb, x0 + 12, y0 + 16, 2.5)
                     else text(x0 + 22, y0 + 46, F * 0.8, C.muted, thumb == "loading" and "..." or st.callLetters) end
                     local tx, tw = x0 + 106, cardW - 118
-                    local name = st.name:upper()
+                    local name = upper(st.name)
                     text(tx, y0 + 16, F * 1.05, C.text, fit(name, F * 1.05, tw - (st.installed and 74 or 0)))
                     local sub = st.callLetters .. ((st.frequency ~= "") and (" - " .. st.frequency) or "")
                     spaced(tx, y0 + 44, F * 0.68, C.muted, fit(sub, F * 0.68, tw, 1), 1)
@@ -634,7 +697,7 @@ local function drawSearch(w, h)
                     if clicked then
                         local installed
                         for _, s in ipairs(stations) do if s.id == st.id then installed = s end end
-                        openStation(st.id, installed and "edit" or "new", installed)
+                        openStation(st.id, installed and "edit" or "new", installed, st.country)
                     end
                 end
             end
@@ -681,7 +744,7 @@ local function drawRadioport(x0, y0, w)
     local nx, nw = bx + bs + 20, w - bs - 52
     spaced(nx, by + 4, F * 0.62, C.muted, "NOW PLAYING", 2)
     ImGui.ImDrawListAddLine(dl, nx, by + 24, nx + nw, by + 24, u32(C.redDim), 1)
-    text(nx, by + 36, F * 1.2, C.red, fit((s.name ~= "" and s.name or "NEW STATION"):upper(), F * 1.2, nw))
+    text(nx, by + 36, F * 1.2, C.red, fit(upper(s.name ~= "" and s.name or "NEW STATION"), F * 1.2, nw))
     spaced(nx, by + 66, F * 0.66, C.red, "ARTIST - SONG ON AIR", 1)
     ImGui.ImDrawListAddLine(dl, nx, by + bs - 50, nx + nw, by + bs - 50, u32(C.redDim), 1)
     local vy = by + bs - 28
@@ -712,9 +775,9 @@ local function drawRadioport(x0, y0, w)
             fill(x0 + 16, ly - 4, x0 + w - 16, ly + 26, C.cyanFaint)
             frame(x0 + 16, ly - 4, x0 + w - 16, ly + 26, C.cyan)
             bars(x0 + 26, ly + 3, 14, C.cyan)
-            text(x0 + 50, ly + 1, F * 1.0, C.cyan, fit(e.name:upper(), F, w - 80))
+            text(x0 + 50, ly + 1, F * 1.0, C.cyan, fit(upper(e.name), F, w - 80))
         else
-            text(x0 + 26, ly + 1, F * 1.0, C.cyanDim, fit(e.name:upper(), F, w - 60))
+            text(x0 + 26, ly + 1, F * 1.0, C.cyanDim, fit(upper(e.name), F, w - 60))
         end
         ly = ly + 32
     end
@@ -751,7 +814,7 @@ local function drawSetup(w, h)
     if clicked then view = "search"; setup = nil; notice = nil; return end
     titleBox(px + 100, py + 16, s.mode == "new" and "NEW STATION" or "EDIT STATION")
     if s.info ~= "" then
-        local info = s.info:upper()
+        local info = upper(s.info)
         spaced(px + w - 16 - spacedW(info, F * 0.66, 2), py + 28, F * 0.66, C.muted, info, 2)
     end
 
@@ -822,9 +885,29 @@ local function drawSetup(w, h)
                 ty = ty + 44
             end
 
+            -- does the station play from here?
+            if s.stream == "checking" then
+                text(cx0 + fx, cy0 + ty + 6, F * 0.85, C.muted, "Checking the stream...")
+            elseif s.stream == "ok" and s.country == "ca" then
+                -- Canadian stations can answer listeners abroad without playing for them: the check can't tell
+                text(cx0 + fx, cy0 + ty, F * 0.85, C.cyan, fit("Stream found. Canadian stations", F * 0.85, fw))
+                text(cx0 + fx, cy0 + ty + 16, F * 0.85, C.cyan, fit("may only play in Canada.", F * 0.85, fw))
+            elseif s.stream == "ok" then
+                text(cx0 + fx, cy0 + ty + 6, F * 0.85, C.cyan, "Stream works.")
+            elseif s.stream == "refused" then
+                text(cx0 + fx, cy0 + ty, F * 0.85, C.red, fit("The station refuses connections from here.", F * 0.85, fw))
+                text(cx0 + fx, cy0 + ty + 16, F * 0.85, C.red, fit("It may only play in its own country.", F * 0.85, fw))
+            elseif s.stream == "down" then
+                text(cx0 + fx, cy0 + ty, F * 0.85, C.red, fit("The stream doesn't answer right now.", F * 0.85, fw))
+                text(cx0 + fx, cy0 + ty + 16, F * 0.85, C.red, fit("It may be back later.", F * 0.85, fw))
+            end
+            ty = ty + 30
+
             -- save / remove
             local busy = s.loading or s.saving
-            if button("##save", fx, ty + 10, 240, 54, busy and "PLEASE WAIT" or (s.mode == "new" and "INSTALL STATION" or "SAVE CHANGES"), "primary") then
+            local bad = s.stream == "refused" or s.stream == "down"
+            local install = bad and "INSTALL ANYWAY" or "INSTALL STATION"
+            if button("##save", fx, ty + 10, 240, 54, busy and "PLEASE WAIT" or (s.mode == "new" and install or "SAVE CHANGES"), "primary") then
                 save()
             end
             if s.mode == "edit" then

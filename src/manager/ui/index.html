@@ -41,7 +41,7 @@
     <div class="view" id="viewSearch">
       <div class="panel-head">
         <span class="tab">FIND A STATION</span>
-        <span class="micro right">SOURCE: IHEARTRADIO.COM</span>
+        <div class="countries" id="countries"></div>
       </div>
       <form class="search" id="searchForm" autocomplete="off">
         <div class="search-box">
@@ -49,7 +49,7 @@
           <input id="searchInput" placeholder="CALL LETTERS, STATION NAME, CITY OR FREQUENCY" spellcheck="false">
           <button class="btn btn-red" type="submit">SEARCH</button>
         </div>
-        <div class="hint">e.g. <a data-q="Z100">Z100</a> · <a data-q="102.7 KIIS FM">102.7 KIIS FM</a> · <a data-q="New York rock">NEW YORK ROCK</a> · <a data-q="Power 105.1">POWER 105.1</a></div>
+        <div class="hint" id="examples"></div>
       </form>
       <div class="results" id="results">
         <div class="empty">
@@ -118,6 +118,7 @@
           <div class="actions">
             <button class="btn btn-yellow big" id="saveBtn">INSTALL STATION</button>
             <button class="btn btn-danger" id="removeBtn">REMOVE</button>
+            <div class="stream" id="stream"></div>
           </div>
           <div class="fine" id="setupFine"></div>
         </div>

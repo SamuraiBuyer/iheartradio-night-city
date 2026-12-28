@@ -1,5 +1,6 @@
 // iHeart Radio - the station manager inside the game (see Stations.hpp). Same files and rules as the app's Backend.cs.
 #include "Stations.hpp"
+#include "Bridge.hpp"
 #include "IconArchive.hpp"
 #include "Logo.hpp"
 #include "Net.hpp"
@@ -29,7 +30,7 @@ namespace Stations
 {
 namespace
 {
-constexpr const char* kVersion = "2.1.1";
+constexpr const char* kVersion = "2.2.0";
 constexpr int kBridgePort = 8925;
 constexpr const char* kLogoFormat = "3";   // logos_format.txt: archive layout (3 = uncompressed), same as the app
 
@@ -82,6 +83,22 @@ std::string Num(double v)   // like C#'s ToString("0.0##")
 std::string Error(const std::string& aMessage) { return "{\"ok\":false,\"error\":" + Quote(aMessage) + "}"; }
 
 bool ValidId(const std::string& aId) { return std::regex_match(aId, std::regex(R"(\d{1,8})")); }
+
+std::string Country(const Json& aRequest)
+{
+    const std::string c = aRequest.Str("country");
+    return ValidCountry(c) ? c : "us";
+}
+
+// the country of an installed station, from its bridge address (.../zc6270_ca.ogg; US ones have none)
+std::string InstalledCountry(const Json& aMetadata)
+{
+    static const std::regex re(R"(/zc\d+_([a-z]{2})\.)");
+    const Json* info = aMetadata.Get("streamInfo");
+    const std::string url = info ? info->Str("streamURL") : std::string();
+    std::smatch m;
+    return std::regex_search(url, m, re) && ValidCountry(m[1].str()) ? m[1].str() : "us";
+}
 
 // ------------------------------------------------------------------ installed stations: radioExt\radios\iheart_<id>_<name>
 std::map<std::string, fs::path> Installed()
@@ -207,12 +224,137 @@ std::string GameName(const std::string& aName, const std::string& aFreq, const s
     return aFreq + " " + (rest.empty() ? aCall : rest);
 }
 
-std::string Search(const std::string& aQuery)
+// a station in search results
+struct Found
+{
+    std::string id, name, call, freq, description, genre, image;
+    std::string text;   // everything to search in, lower case
+};
+
+// the stations of one country in a liveStations answer
+std::vector<Found> ReadStations(const std::string& aBody, const std::string& aCountry, size_t* aCount = nullptr)
+{
+    std::vector<Found> out;
+    Json root;
+    const Json* hits = !aBody.empty() && ParseJson(aBody, root) ? root.Get("hits") : nullptr;
+    if (!hits)
+        return out;
+    if (aCount)
+        *aCount = hits->items.size();
+    for (const auto& h : hits->items)
+    {
+        if (Lower(h.Str("countries")).find(aCountry) == std::string::npos || !ValidId(h.Str("id")))
+            continue;
+        Found f{h.Str("id"), h.Str("name"), h.Str("callLetters"), h.Str("freq"), h.Str("description"), "", h.Str("logo"), ""};
+        f.text = f.name + " " + f.call + " " + f.freq + " " + f.description;
+        if (const Json* genres = h.Get("genres"))
+            for (const auto& g : genres->items)
+            {
+                if (f.genre.empty() || g.Bool("primary"))
+                    f.genre = g.Str("name");
+                f.text += " " + g.Str("name");
+            }
+        if (const Json* markets = h.Get("markets"))
+            for (const auto& m : markets->items)
+                f.text += " " + m.Str("city") + " " + m.Str("stateAbbreviation");
+        f.text = Lower(f.text);
+        out.push_back(std::move(f));
+    }
+    return out;
+}
+
+// all stations of a country, loaded once per game session
+std::vector<Found> Catalogue(const std::string& aCountry)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::vector<Found>> cache;
+    std::lock_guard lock(mutex);
+    if (const auto it = cache.find(aCountry); it != cache.end())
+        return it->second;
+    std::vector<Found> all;
+    constexpr size_t kPage = 200;
+    for (size_t offset = 0; offset < 2000; offset += kPage)
+    {
+        size_t count = 0;
+        const auto page = ReadStations(Get(Api(aCountry) + "/api/v2/content/liveStations?countryCode=" + aCountry + "&limit=" +
+                                               std::to_string(kPage) + "&offset=" + std::to_string(offset), 10000), aCountry, &count);
+        all.insert(all.end(), page.begin(), page.end());
+        if (count < kPage)
+        {
+            if (!all.empty() && (count > 0 || offset > 0))
+                cache[aCountry] = all;
+            break;
+        }
+    }
+    return all;
+}
+
+// Outside the US iHeart's search mixes in US stations, often more than local ones. So: its results that are from the
+// country, then the ones from the country's own list with all the words in them.
+std::string SearchAbroad(const std::string& aQuery, const std::string& aCountry)
+{
+    std::vector<Found> found;
+    const std::string body = Get(Api(aCountry) + "/api/v3/search/all?keywords=" + UrlEncode(aQuery) +
+                                     "&maxRows=50&station=true&artist=false&track=false&playlist=false&podcast=false&keyword=false&bundle=false",
+                                 10000);
+    Json root;
+    const bool answered = !body.empty() && ParseJson(body, root);
+    const Json* results = answered ? root.Get("results") : nullptr;
+    const Json* list = results ? results->Get("stations") : nullptr;
+    std::string ids;
+    std::vector<std::string> order;
+    if (list)
+        for (const auto& s : list->items)
+            if (const std::string id = s.Str("id"); ValidId(id))
+            {
+                ids += (ids.empty() ? "" : ",") + id;
+                order.push_back(id);
+            }
+    if (!ids.empty())
+    {
+        const auto known = ReadStations(Get(Api(aCountry) + "/api/v2/content/liveStations?limit=50&id=" + ids, 10000), aCountry);
+        for (const auto& id : order)
+            for (const auto& f : known)
+                if (f.id == id)
+                    found.push_back(f);
+    }
+    const auto all = Catalogue(aCountry);
+    if (!answered && all.empty())
+        return Error("Couldn't reach iHeartRadio. Check your internet connection.");
+    std::vector<std::string> words;
+    for (size_t i = 0; i < aQuery.size();)
+    {
+        const size_t e = (std::min)(aQuery.find(' ', i), aQuery.size());
+        if (e > i)
+            words.push_back(Lower(aQuery.substr(i, e - i)));
+        i = e + 1;
+    }
+    for (const auto& f : all)
+        if (std::all_of(words.begin(), words.end(), [&](const auto& w) { return f.text.find(w) != std::string::npos; }) &&
+            std::none_of(found.begin(), found.end(), [&](const auto& x) { return x.id == f.id; }))
+            found.push_back(f);
+    if (found.size() > 48)
+        found.resize(48);
+    const auto installed = Installed();
+    std::string out = "{\"ok\":true,\"stations\":[";
+    for (size_t i = 0; i < found.size(); i++)
+    {
+        const auto& f = found[i];
+        out += std::string(i ? "," : "") + "{\"id\":" + Quote(f.id) + ",\"name\":" + Quote(Clean(f.name)) + ",\"callLetters\":" + Quote(f.call) +
+               ",\"frequency\":" + Quote(f.freq) + ",\"description\":" + Quote(Clean(f.description)) + ",\"genre\":" + Quote(f.genre) +
+               ",\"image\":" + Quote(BaseImage(f.image)) + ",\"installed\":" + (installed.count(f.id) ? "true" : "false") + "}";
+    }
+    return out + "]}";
+}
+
+std::string Search(const std::string& aQuery, const std::string& aCountry)
 {
     const std::string q = Trim(aQuery);
     if (q.empty())
         return "{\"ok\":true,\"stations\":[]}";
-    const std::string body = Get("https://api.iheart.com/api/v3/search/all?keywords=" + UrlEncode(q) +
+    if (aCountry != "us")
+        return SearchAbroad(q, aCountry);
+    const std::string body = Get(Api(aCountry) + "/api/v3/search/all?keywords=" + UrlEncode(q) +
                                      "&maxRows=24&station=true&artist=false&track=false&playlist=false&podcast=false&keyword=false&bundle=false",
                                  10000);
     Json root;
@@ -259,11 +401,11 @@ std::string StylesJson(const Current& aCur)
     return out + "]";
 }
 
-std::string Station(const std::string& aId, int aGap)
+std::string Station(const std::string& aId, const std::string& aCountry, int aGap)
 {
     if (!ValidId(aId))
         return Error("bad station id");
-    const std::string body = Get("https://api.iheart.com/api/v2/content/liveStations/" + aId, 10000);
+    const std::string body = Get(Api(aCountry) + "/api/v2/content/liveStations/" + aId, 10000);
     Json root;
     if (body.empty() || !ParseJson(body, root))
         return Error("Couldn't reach iHeartRadio. Check your internet connection.");
@@ -334,6 +476,15 @@ std::string Station(const std::string& aId, int aGap)
            ",\"displayName\":" + Quote(GameName(name, freq, call)) + ",\"fm\":" + Num(fm) +
            ",\"hasStream\":" + (hasStream ? "true" : "false") + ",\"hasLogo\":" + (hasLogo ? "true" : "false") +
            ",\"styles\":" + styles + ",\"installed\":" + installed + "}";
+}
+
+std::string CheckStream(const std::string& aId, const std::string& aCountry)
+{
+    if (!ValidId(aId))
+        return Error("bad station id");
+    const auto r = Bridge::Check(aId, aCountry);
+    return std::string("{\"ok\":true,\"stream\":\"") +
+           (r == Bridge::Stream::Ok ? "ok" : r == Bridge::Stream::Refused ? "refused" : "down") + "\"}";
 }
 
 std::string Restyle(int aGap)
@@ -425,9 +576,10 @@ std::string Thumb(const std::string& aUrl, int aSize)
     return "{\"ok\":true,\"size\":" + std::to_string(aSize) + ",\"pixels\":\"" + px + "\"}";
 }
 
-void WriteMetadata(const fs::path& aFile, const std::string& aId, const std::string& aName, double aFm, double aVolume, long long aIconId)
+void WriteMetadata(const fs::path& aFile, const std::string& aId, const std::string& aCountry, const std::string& aName, double aFm, double aVolume, long long aIconId)
 {
-    const std::string url = "http://127.0.0.1:" + std::to_string(kBridgePort) + "/zc" + aId + ".ogg";   // Ogg Vorbis
+    const std::string url = "http://127.0.0.1:" + std::to_string(kBridgePort) + "/zc" + aId +
+                            (aCountry == "us" ? "" : "_" + aCountry) + ".ogg";   // Ogg Vorbis
     std::string s = "{\n";
     s += "    \"displayName\": " + Quote(aName) + ",\n";
     s += "    \"fm\": " + Num(aFm) + ",\n";
@@ -447,7 +599,7 @@ void WriteMetadata(const fs::path& aFile, const std::string& aId, const std::str
     WriteFile(aFile, s);
 }
 
-// {"op":"install","id":"1469","displayName":"100.3 Z100","fm":100.3,"volume":1,"callLetters":"WHTZ",
+// {"op":"install","id":"1469","country":"us","displayName":"100.3 Z100","fm":100.3,"volume":1,"callLetters":"WHTZ",
 //  "logo":"style"|"keep"|"none","key":"solid","gap":3,"invert":false}
 std::string Install(const Json& p)
 {
@@ -507,7 +659,7 @@ std::string Install(const Json& p)
     std::error_code ec;
     fs::create_directories(folder, ec);
     const long long stationId = std::stoll(id);
-    WriteMetadata(folder / L"metadata.json", id, name, fm, volume, IsFile(LogoPng(id)) ? stationId : -1);
+    WriteMetadata(folder / L"metadata.json", id, Country(p), name, fm, volume, IsFile(LogoPng(id)) ? stationId : -1);
     std::string err;
     const bool now = ApplyLogos(err);
     Log("station " + id + " (" + name + ") saved" + (err.empty() ? "" : ", logo problem: " + err));
@@ -551,7 +703,7 @@ std::string List()
         if (!ParseJson(ReadFile(folder / L"metadata.json"), meta))
             continue;
         const double fm = meta.Num("fm");
-        rows.emplace_back(fm, "{\"id\":" + Quote(id) + ",\"displayName\":" + Quote(meta.Str("displayName")) + ",\"fm\":" + Num(fm) +
+        rows.emplace_back(fm, "{\"id\":" + Quote(id) + ",\"country\":" + Quote(InstalledCountry(meta)) + ",\"displayName\":" + Quote(meta.Str("displayName")) + ",\"fm\":" + Num(fm) +
                                   ",\"volume\":" + Num(meta.Num("volume", 1)) + ",\"hasLogo\":" + (IsFile(LogoPng(id)) ? "true" : "false") +
                                   ",\"folder\":" + Quote(Utf8(folder.filename().wstring())) + "}");
     }
@@ -582,9 +734,10 @@ std::string Dispatch(const std::string& aRequest)
         if (op == "list") return List();
         if (op == "preview")
             return Preview(r.Str("id"), r.Str("key"), r.Bool("invert"), static_cast<int>(r.Num("gap", 3)), static_cast<int>(r.Num("size", 96)));
-        if (op == "search") return Search(r.Str("q"));
+        if (op == "search") return Search(r.Str("q"), Country(r));
         if (op == "thumb") return Thumb(r.Str("url"), static_cast<int>(r.Num("size", 40)));
-        if (op == "station") return Station(r.Str("id"), static_cast<int>(r.Num("gap", 3)));
+        if (op == "station") return Station(r.Str("id"), Country(r), static_cast<int>(r.Num("gap", 3)));
+        if (op == "check") return CheckStream(r.Str("id"), Country(r));
         if (op == "styles") return Restyle(static_cast<int>(r.Num("gap", 3)));
         if (op == "install") return Install(r);
         if (op == "remove") return Remove(r.Str("id"));

@@ -322,6 +322,19 @@ Http::~Http()
     if (session) WinHttpCloseHandle(session);
 }
 
+bool ValidCountry(const std::string& aCountry)
+{
+    for (const char* c : {"us", "ca", "au", "nz", "mx"})
+        if (aCountry == c)
+            return true;
+    return false;
+}
+
+std::string Api(const std::string& aCountry)
+{
+    return aCountry == "us" || !ValidCountry(aCountry) ? "https://api.iheart.com" : "https://" + aCountry + ".api.iheart.com";
+}
+
 bool Open(Http& aHttp, const std::string& aUrl, int aTimeoutMs, const wchar_t* aExtraHeaders)
 {
     const std::wstring url = Wide(aUrl);

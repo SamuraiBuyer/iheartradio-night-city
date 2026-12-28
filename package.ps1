@@ -7,7 +7,7 @@ Output, with bin\ and red4ext\ like the game folder (the logo archive in archive
 PC). The mod comes in two versions with the same plugin; players pick one:
   "iHeart Radio <version> - In-game Station Manager.zip"    stations are managed in the CET overlay (menu.lua)
   "iHeart Radio <version> - for the Station Manager app.zip" no in-game menu: stations are managed with the app
-  "iHeart Radio Station Manager <version>.zip"              the app on its own (for GitHub), in an "iHeart Radio
+  "iHeart Radio Windows App <version> (not a mod).zip"      the app on its own (for GitHub), in an "iHeart Radio
                                                             Station Manager" folder: unzip anywhere and run (not a
                                                             Vortex mod - Vortex's Cyberpunk installer only accepts .dll
                                                             files in RED4ext plugins)
@@ -44,7 +44,7 @@ if ($LASTEXITCODE -ne 0) { throw "Station Manager build failed" }
 # 3. zips (forward slashes inside, as mod managers expect)
 $ingame = "$root\iHeart Radio $version - In-game Station Manager.zip"
 $forApp = "$root\iHeart Radio $version - for the Station Manager app.zip"
-$app = "$root\iHeart Radio Station Manager $version.zip"
+$app = "$root\iHeart Radio Windows App $version (not a mod).zip"
 foreach ($z in $ingame, $forApp, $app) { if (Test-Path $z) { Remove-Item $z } }
 Push-Location $root
 try { & $tar -a -c -f $ingame @skip --exclude "StationManager" bin red4ext }

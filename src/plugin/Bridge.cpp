@@ -25,6 +25,7 @@
 #include <minimp3.h>
 #pragma warning(pop)
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -56,6 +57,7 @@ bool g_wine = false;              // running under CrossOver / Wine
 std::mutex g_stateMutex;
 std::map<std::string, int> g_active;              // station id -> listeners
 std::map<std::string, std::string> g_srcs;        // station id -> stream URL
+std::map<std::string, std::string> g_countries;   // station id -> country
 std::map<std::string, std::string> g_lastTrack;   // station id -> last logged text (poller thread only)
 std::atomic<bool> g_stop{false};
 SOCKET g_listen = INVALID_SOCKET;
@@ -76,61 +78,62 @@ bool SendAll(SOCKET aSocket, const char* aData, int aSize)
 
 bool SendText(SOCKET aSocket, const std::string& aText) { return SendAll(aSocket, aText.data(), static_cast<int>(aText.size())); }
 
-// which stream iHeart has for a station: plain stream, then .pls playlist (stations run by other companies), then HLS
-void Resolve(const std::string& aId, std::string& aName, std::string& aSrc)
+// a stream iHeart lists for a station; a .pls playlist only holds the address of the real one
+struct Source
+{
+    std::string url;
+    bool pls = false;
+};
+
+// the streams iHeart has for a station, best first: plain stream, then .pls playlist (stations run by other
+// companies), then HLS, then the ones without https
+void Resolve(const std::string& aId, const std::string& aCountry, std::string& aName, std::vector<Source>& aSources)
 {
     aName = "iHeart " + aId;
-    aSrc = "https://stream.revma.ihrhls.com/zc" + aId;
-    const std::string body = Get("https://api.iheart.com/api/v2/content/liveStations/" + aId, 10000);
+    aSources.clear();
+    const std::string body = Get(Api(aCountry) + "/api/v2/content/liveStations/" + aId, 10000);
     Json root;
-    if (body.empty() || !ParseJson(body, root))
+    const bool found = !body.empty() && ParseJson(body, root);
+    const Json* hits = found ? root.Get("hits") : nullptr;
+    if (hits && hits->type == Json::Type::Array && !hits->items.empty())
     {
-        Log("iHeart lookup failed for " + aId + ", trying " + aSrc);
-        return;
+        const Json& hit = hits->items[0];
+        if (!hit.Str("name").empty())
+            aName = hit.Str("name");
+        if (const Json* streams = hit.Get("streams"))
+            for (const char* key : {"secure_shoutcast_stream", "secure_pls_stream", "secure_hls_stream", "shoutcast_stream", "pls_stream", "hls_stream"})
+                if (const std::string url = streams->Str(key); !url.empty())
+                    aSources.push_back({url, std::string(key).find("pls") != std::string::npos});
     }
-    const Json* hits = root.Get("hits");
-    if (!hits || hits->type != Json::Type::Array || hits->items.empty())
-        return;
-    const Json& hit = hits->items[0];
-    if (!hit.Str("name").empty())
-        aName = hit.Str("name");
-    const Json* streams = hit.Get("streams");
-    if (!streams)
-        return;
-    std::string found = streams->Str("secure_shoutcast_stream");
-    if (found.empty())
-        found = streams->Str("shoutcast_stream");
-    for (const char* key : {"secure_pls_stream", "pls_stream"})
+    // iHeart's own (US) stations all have this address
+    if (aSources.empty() && aCountry == "us")
+        aSources.push_back({"https://stream.revma.ihrhls.com/zc" + aId});
+    if (!found)
+        Log("iHeart lookup failed for " + aId + (aSources.empty() ? "" : ", trying " + aSources[0].url));
+}
+
+// the stream address inside a .pls playlist (File1=http://...), "" when there's none
+std::string PlsStream(const std::string& aUrl, int aTimeoutMs)
+{
+    const std::string list = Get(aUrl, aTimeoutMs);
+    size_t start = 0;
+    while (start < list.size())
     {
-        const std::string pls = streams->Str(key);
-        if (!found.empty() || pls.empty())
-            continue;
-        const std::string list = Get(pls, 10000);
-        size_t start = 0;
-        while (found.empty() && start < list.size())
+        size_t nl = list.find('\n', start);
+        if (nl == std::string::npos)
+            nl = list.size();
+        const std::string line = Trim(list.substr(start, nl - start));
+        start = nl + 1;
+        if (line.size() > 5 && _strnicmp(line.c_str(), "file", 4) == 0)
         {
-            size_t nl = list.find('\n', start);
-            if (nl == std::string::npos)
-                nl = list.size();
-            const std::string line = Trim(list.substr(start, nl - start));
-            start = nl + 1;
-            // File1=http://...
-            if (line.size() > 5 && _strnicmp(line.c_str(), "file", 4) == 0)
-            {
-                size_t i = 4;
-                while (i < line.size() && isdigit(static_cast<unsigned char>(line[i])))
-                    ++i;
-                if (i > 4 && i < line.size() && line[i] == '=')
-                    found = Trim(line.substr(i + 1));
-            }
+            size_t i = 4;
+            while (i < line.size() && isdigit(static_cast<unsigned char>(line[i])))
+                ++i;
+            if (i > 4 && i < line.size() && line[i] == '=')
+                return Trim(line.substr(i + 1));
         }
     }
-    if (found.empty())
-        found = streams->Str("secure_hls_stream");
-    if (found.empty())
-        found = streams->Str("hls_stream");
-    if (!found.empty())
-        aSrc = found;
+    return {};
 }
 
 // ------------------------------------------------------------------ AAC frames (ADTS)
@@ -670,15 +673,27 @@ public:
             return true;
         if (!ogg)
             return SendAll(aClient, reinterpret_cast<const char*>(aPcm.data()), static_cast<int>(aPcm.size() * 2));
-        const int frames = static_cast<int>(aPcm.size() / 2);
-        float** in = vorbis_analysis_buffer(&vd, frames);
-        for (int i = 0; i < frames; ++i)
+        // In small pieces: libvorbis keeps a copy of what it's given on the stack, and an HLS station delivers some
+        // 10 seconds at once (that overflowed the stack and took the game down).
+        const int total = static_cast<int>(aPcm.size() / 2);
+        std::string out;
+        for (int at = 0; at < total; at += kPiece)
+            Encode(aPcm.data() + 2 * static_cast<size_t>(at), (std::min)(kPiece, total - at), out);
+        return out.empty() || SendText(aClient, out);
+    }
+
+private:
+    static constexpr int kPiece = 1024;   // frames
+
+    void Encode(const int16_t* aPcm, int aFrames, std::string& out)
+    {
+        float** in = vorbis_analysis_buffer(&vd, aFrames);
+        for (int i = 0; i < aFrames; ++i)
         {
             in[0][i] = aPcm[2 * i] / 32768.0f;
             in[1][i] = aPcm[2 * i + 1] / 32768.0f;
         }
-        vorbis_analysis_wrote(&vd, frames);
-        std::string out;
+        vorbis_analysis_wrote(&vd, aFrames);
         while (vorbis_analysis_blockout(&vd, &vb) == 1)
         {
             vorbis_analysis(&vb, nullptr);
@@ -692,10 +707,8 @@ public:
                     Append(out, page);
             }
         }
-        return out.empty() || SendText(aClient, out);
     }
 
-private:
     bool ogg;
     bool vorbisReady = false;
     vorbis_info vi{};
@@ -757,10 +770,12 @@ class Upstream
 {
 public:
     std::string type;   // Content-Type, lower case
+    DWORD status = 0;   // HTTP status of the last Open (plain streams), 0 = no answer
 
-    bool Open(const std::string& aUrl)
+    bool Open(const std::string& aUrl, int aTimeoutMs = 15000)
     {
         type.clear();
+        status = 0;
         http = std::make_unique<Http>();
         hls = Lower(aUrl).find(".m3u8") != std::string::npos;
         queue.clear();
@@ -768,7 +783,9 @@ public:
         failures = 0;
         if (!hls)
         {
-            if (!::Open(*http, aUrl, 15000) || http->status != 200)
+            const bool answered = ::Open(*http, aUrl, aTimeoutMs);
+            status = http->status;
+            if (!answered || status != 200)
                 return false;
             type = ContentType(*http);
             return true;
@@ -898,11 +915,12 @@ private:
 struct Listening
 {
     std::string id;
-    Listening(const std::string& aId, const std::string& aSrc) : id(aId)
+    Listening(const std::string& aId, const std::string& aCountry, const std::string& aSrc) : id(aId)
     {
         std::lock_guard lock(g_stateMutex);
         ++g_active[id];
         g_srcs[id] = aSrc;
+        g_countries[id] = aCountry;
     }
     ~Listening()
     {
@@ -925,6 +943,31 @@ Kind Sniff(const std::string& aType, const std::string& aData)
         if (p[i] == 0xFF && (p[i + 1] & 0xE0) == 0xE0)
             return (p[i + 1] & 0x06) == 0 ? Kind::Aac : Kind::Mp3;   // layer bits 0 = ADTS
     return Kind::Other;
+}
+
+// formats the decoders can't read (Flash video, web pages, playlists): the station's next stream may be fine
+bool Playable(const std::string& aType, const std::string& aData)
+{
+    for (const char* bad : {"flv", "video/", "text/", "mpegurl", "scpls", "pls+xml"})
+        if (aType.find(bad) != std::string::npos)
+            return false;
+    return aData.compare(0, 3, "FLV") != 0;
+}
+
+// Opens the first of the station's streams that can be played: aSrc is its address, aFirst its first piece.
+Bridge::Stream OpenBest(Upstream& aUp, const std::vector<Source>& aSources, std::string& aSrc, std::string& aFirst, int aTimeoutMs)
+{
+    for (const auto& source : aSources)
+    {
+        aSrc = source.pls ? PlsStream(source.url, aTimeoutMs) : source.url;
+        if (aSrc.empty())
+            continue;
+        if (aUp.Open(aSrc, aTimeoutMs) && aUp.Read(aFirst) && Playable(aUp.type, aFirst))
+            return Bridge::Stream::Ok;
+        if (aUp.status == 401 || aUp.status == 403 || aUp.status == 451)
+            return Bridge::Stream::Refused;   // not for listeners here: leave it at that
+    }
+    return Bridge::Stream::Down;
 }
 
 // the station's stream dropped: try again for a while. aKeepAlive (may be empty) keeps the game fed meanwhile and
@@ -1029,35 +1072,40 @@ void Handle(SOCKET aClient)
             break;
     }
     const std::string request = head.substr(0, head.find('\n'));
-    static const std::regex re(R"(^(GET|HEAD) /zc(\d+)(\.mp3|\.ogg)?[ ?])");
+    static const std::regex re(R"(^(GET|HEAD) /zc(\d+)(?:_([a-z]{2}))?(\.mp3|\.ogg)?[ ?])");
     std::smatch m;
-    if (!std::regex_search(request, m, re))
+    if (!std::regex_search(request, m, re) || (m[3].matched && !ValidCountry(m[3].str())))
     {
-        SendText(aClient, "HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\nUse /zc<station id>.ogg\r\n");
+        SendText(aClient, "HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\nUse /zc<station id>.ogg or /zc<station id>_<country>.ogg\r\n");
         return;
     }
-    const std::string method = m[1].str(), id = m[2].str();
-    const bool ogg = m[3].str() == ".ogg";
+    const std::string method = m[1].str(), id = m[2].str(), country = m[3].matched ? m[3].str() : "us";
+    const bool ogg = m[4].str() == ".ogg";
 
     std::string name, src;
-    Resolve(id, name, src);
-    Log(method + " " + name + "  (" + src + ")");
+    std::vector<Source> sources;
+    Resolve(id, country, name, sources);
     if (method == "HEAD")
     {
+        Log("HEAD " + name);
         SendText(aClient, std::string("HTTP/1.0 200 OK\r\nContent-Type: ") + (ogg ? "audio/ogg" : "audio/wav") +
                               "\r\nConnection: close\r\n\r\n");
         return;
     }
 
-    Listening listening(id, src);
     Upstream up;
     std::string first;
-    if (!up.Open(src) || !up.Read(first))
+    const Bridge::Stream result = OpenBest(up, sources, src, first, 15000);
+    Log(method + " " + name + "  (" + src + ")");
+    if (result != Bridge::Stream::Ok)
     {
-        Log(name + ": could not open the stream");
+        Log(name + (result == Bridge::Stream::Refused
+                        ? ": the station refuses the connection (HTTP " + std::to_string(up.status) + "), it may only play in its own country"
+                        : ": could not open the stream"));
         SendText(aClient, "HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\n\r\n");
         return;
     }
+    Listening listening(id, country, src);
     const Kind kind = Sniff(up.type, first);
     if (kind == Kind::Mp3 && !ogg)
         return PassThrough(aClient, up, first, src, name);
@@ -1210,11 +1258,11 @@ bool IcyTrack(const std::string& aUrl, std::string& aArtist, std::string& aTitle
 }
 
 // 2. fallback when the stream sends no titles: iHeart's live-meta API (gaps of many minutes on some stations)
-void ApiTrack(const std::string& aId, std::string& aArtist, std::string& aTitle)
+void ApiTrack(const std::string& aId, const std::string& aCountry, std::string& aArtist, std::string& aTitle)
 {
     aArtist.clear();
     aTitle.clear();
-    const std::string body = Get("https://api.iheart.com/api/v3/live-meta/stream/" + aId + "/currentTrackMeta", 5000);
+    const std::string body = Get(Api(aCountry) + "/api/v3/live-meta/stream/" + aId + "/currentTrackMeta", 5000);
     Json j;
     if (!body.empty() && ParseJson(body, j))   // 204 / 410 (nothing on air right now) give an empty body
     {
@@ -1223,15 +1271,19 @@ void ApiTrack(const std::string& aId, std::string& aArtist, std::string& aTitle)
     }
 }
 
-void Poll(const std::vector<std::string>& aIds, const std::map<std::string, std::string>& aSrcs)
+void Poll(const std::vector<std::string>& aIds, const std::map<std::string, std::string>& aSrcs,
+          const std::map<std::string, std::string>& aCountries)
 {
     std::string lines;
     for (const auto& id : aIds)
     {
         std::string artist, title;
         const auto src = aSrcs.find(id);
-        if (!IcyTrack(src != aSrcs.end() ? src->second : std::string(), artist, title))
-            ApiTrack(id, artist, title);
+        const auto at = aCountries.find(id);
+        const std::string country = at != aCountries.end() ? at->second : "us";
+        // outside the US many stations send titles that are always empty: then iHeart may still know the song
+        if (!IcyTrack(src != aSrcs.end() ? src->second : std::string(), artist, title) || (title.empty() && country != "us"))
+            ApiTrack(id, country, artist, title);
         artist = Clean(artist);
         title = Clean(title);
         if (!lines.empty())
@@ -1263,12 +1315,13 @@ void PollLoop()
     while (!g_stop)
     {
         std::vector<std::string> ids;
-        std::map<std::string, std::string> srcs;
+        std::map<std::string, std::string> srcs, countries;
         {
             std::lock_guard lock(g_stateMutex);
             for (const auto& [id, n] : g_active)
                 ids.push_back(id);
             srcs = g_srcs;
+            countries = g_countries;
         }
         std::string key;
         for (const auto& id : ids)
@@ -1279,7 +1332,7 @@ void PollLoop()
             lastKey = key;
             try
             {
-                Poll(ids, srcs);
+                Poll(ids, srcs, countries);
             }
             catch (...)
             {
@@ -1349,6 +1402,18 @@ bool Start(const fs::path& aPluginDir, std::string& aError)
     std::thread(Serve).detach();
     std::thread(PollLoop).detach();
     return true;
+}
+
+Stream Check(const std::string& aId, const std::string& aCountry)
+{
+    std::string name, src, first;
+    std::vector<Source> sources;
+    Resolve(aId, aCountry, name, sources);
+    Upstream up;
+    const Stream result = OpenBest(up, sources, src, first, 7000);
+    if (result != Stream::Ok)
+        Log("stream check: " + name + (result == Stream::Refused ? " refuses the connection" : " doesn't answer") + "  (" + src + ")");
+    return result;
 }
 
 void Stop()

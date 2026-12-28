@@ -15,7 +15,7 @@ namespace IHeartRadioManager
 {
     public class Backend
     {
-        public const string Version = "2.1.1";
+        public const string Version = "2.2.0";
         const int BridgePort = 8925;
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
@@ -130,10 +130,16 @@ namespace IHeartRadioManager
         static string S(Dictionary<string, object> d, string k) { object v; return d != null && d.TryGetValue(k, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : ""; }
         static string BaseImage(string url) { int q = url.IndexOf('?'); return q >= 0 ? url.Substring(0, q) : url; }
 
-        public object Search(string q)
+        // each country has its own catalogue on its own server; station ids are unique across all of them
+        static readonly string[] Countries = { "us", "ca", "au", "nz", "mx" };
+        static string Country(string c) { return Countries.Contains(c) ? c : "us"; }
+        static string Api(string country) { return Country(country) == "us" ? "https://api.iheart.com" : "https://" + country + ".api.iheart.com"; }
+
+        public object Search(string q, string country)
         {
             if (string.IsNullOrWhiteSpace(q)) return new object[0];
-            var url = "https://api.iheart.com/api/v3/search/all?keywords=" + Uri.EscapeDataString(q.Trim()) +
+            if (Country(country) != "us") return SearchAbroad(q.Trim(), country);
+            var url = Api(country) + "/api/v3/search/all?keywords=" + Uri.EscapeDataString(q.Trim()) +
                       "&maxRows=24&station=true&artist=false&track=false&playlist=false&podcast=false&keyword=false&bundle=false";
             var r = Json.Deserialize<Dictionary<string, object>>(Http(url));
             var results = r.ContainsKey("results") ? r["results"] as Dictionary<string, object> : null;
@@ -154,17 +160,128 @@ namespace IHeartRadioManager
             return list;
         }
 
-        Dictionary<string, object> LiveStation(string id)
+        static IEnumerable<Dictionary<string, object>> Dicts(Dictionary<string, object> d, string key)
         {
-            var r = Json.Deserialize<Dictionary<string, object>>(Http("https://api.iheart.com/api/v2/content/liveStations/" + Uri.EscapeDataString(id)));
+            var a = d != null && d.ContainsKey(key) ? d[key] as System.Collections.IEnumerable : null;
+            return a == null ? new Dictionary<string, object>[0] : a.OfType<Dictionary<string, object>>();
+        }
+
+        static bool IsFrom(Dictionary<string, object> station, string country) { return S(station, "countries").ToLowerInvariant().Contains(country); }
+
+        // all stations of a country, loaded once
+        readonly Dictionary<string, List<Dictionary<string, object>>> catalogues = new Dictionary<string, List<Dictionary<string, object>>>();
+        List<Dictionary<string, object>> Catalogue(string country)
+        {
+            lock (catalogues)
+            {
+                List<Dictionary<string, object>> all;
+                if (catalogues.TryGetValue(country, out all)) return all;
+                all = new List<Dictionary<string, object>>();
+                const int page = 200;
+                for (int offset = 0; offset < 2000; offset += page)
+                {
+                    var hits = Dicts(Json.Deserialize<Dictionary<string, object>>(Http(Api(country) + "/api/v2/content/liveStations?countryCode=" + country +
+                                                                                       "&limit=" + page + "&offset=" + offset)), "hits").ToList();
+                    all.AddRange(hits.Where(h => IsFrom(h, country)));
+                    if (hits.Count < page) break;
+                }
+                if (all.Count > 0) catalogues[country] = all;
+                return all;
+            }
+        }
+
+        // Outside the US iHeart's search mixes in US stations, often more than local ones. So: its results that are from
+        // the country, then the ones from the country's own list with all the words in them (same as Stations.cpp).
+        object SearchAbroad(string q, string country)
+        {
+            var r = Json.Deserialize<Dictionary<string, object>>(Http(Api(country) + "/api/v3/search/all?keywords=" + Uri.EscapeDataString(q) +
+                      "&maxRows=50&station=true&artist=false&track=false&playlist=false&podcast=false&keyword=false&bundle=false"));
+            var ids = Dicts(r.ContainsKey("results") ? r["results"] as Dictionary<string, object> : null, "stations").Select(s => S(s, "id")).ToList();
+            var found = new List<Dictionary<string, object>>();
+            if (ids.Count > 0)
+            {
+                var known = Dicts(Json.Deserialize<Dictionary<string, object>>(Http(Api(country) + "/api/v2/content/liveStations?limit=50&id=" + string.Join(",", ids))), "hits")
+                            .Where(h => IsFrom(h, country)).ToList();
+                found.AddRange(ids.Select(id => known.FirstOrDefault(h => S(h, "id") == id)).Where(h => h != null));
+            }
+            var words = q.ToLowerInvariant().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var h in Catalogue(country))
+            {
+                var text = string.Join(" ", new[] { S(h, "name"), S(h, "callLetters"), S(h, "freq"), S(h, "description") }
+                    .Concat(Dicts(h, "genres").Select(g => S(g, "name")))
+                    .Concat(Dicts(h, "markets").Select(m => S(m, "city") + " " + S(m, "stateAbbreviation")))).ToLowerInvariant();
+                if (words.All(text.Contains) && !found.Any(f => S(f, "id") == S(h, "id"))) found.Add(h);
+            }
+            var installed = new HashSet<string>(InstalledFolders().Select(f => f.Key));
+            return found.Take(48).Select(h =>
+            {
+                var genre = Dicts(h, "genres").OrderByDescending(g => S(g, "primary") == "True").Select(g => S(g, "name")).FirstOrDefault() ?? "";
+                var img = S(h, "logo");
+                return new Dictionary<string, object>
+                {
+                    { "id", S(h, "id") }, { "name", S(h, "name") }, { "callLetters", S(h, "callLetters") },
+                    { "frequency", S(h, "freq") }, { "genre", genre }, { "description", S(h, "description") },
+                    { "thumb", img.Length > 0 ? BaseImage(img) + "?ops=fit(160,160)" : "" },
+                    { "installed", installed.Contains(S(h, "id")) },
+                };
+            }).ToList();
+        }
+
+        Dictionary<string, object> LiveStation(string id, string country)
+        {
+            var r = Json.Deserialize<Dictionary<string, object>>(Http(Api(country) + "/api/v2/content/liveStations/" + Uri.EscapeDataString(id)));
             var hits = r.ContainsKey("hits") ? r["hits"] as System.Collections.ArrayList : null;
             if (hits == null || hits.Count == 0) throw new Exception("iHeart has no station with id " + id);
             return (Dictionary<string, object>)hits[0];
         }
 
-        public object Station(string id)
+        /// <summary>Does the station play from here? "ok", "refused" (often: only plays in its own country) or "down".
+        /// Same order as the plugin (Bridge.cpp, OpenBest).</summary>
+        public object Check(string id, string country)
         {
-            var h = LiveStation(id);
+            var h = LiveStation(id, country);
+            var streams = h.ContainsKey("streams") ? h["streams"] as Dictionary<string, object> : null;
+            foreach (var key in new[] { "secure_shoutcast_stream", "secure_pls_stream", "secure_hls_stream", "shoutcast_stream", "pls_stream", "hls_stream" })
+            {
+                var url = S(streams, key);
+                if (url.Length == 0) continue;
+                try
+                {
+                    if (key.Contains("pls"))
+                    {
+                        var m = Regex.Match(Http(url), @"^\s*File\d+=(\S+)", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+                        if (!m.Success) continue;
+                        url = m.Groups[1].Value;
+                    }
+                    var rq = (HttpWebRequest)WebRequest.Create(url);
+                    rq.UserAgent = "Mozilla/5.0";
+                    rq.Timeout = rq.ReadWriteTimeout = 7000;
+                    using (var r = (HttpWebResponse)rq.GetResponse())
+                    {
+                        var type = (r.ContentType ?? "").ToLowerInvariant();
+                        var hls = url.ToLowerInvariant().Contains(".m3u8");
+                        var ok = hls || !new[] { "flv", "video/", "text/", "mpegurl", "scpls", "pls+xml" }.Any(type.Contains);
+                        if (ok) using (var s = r.GetResponseStream()) ok = s.ReadByte() >= 0;
+                        rq.Abort();   // a live stream never ends: don't wait for the rest
+                        if (ok) return "ok";
+                    }
+                }
+                catch (WebException e)
+                {
+                    var r = e.Response as HttpWebResponse;
+                    int code = r != null ? (int)r.StatusCode : 0;
+                    if (r != null) r.Close();
+                    if (code == 401 || code == 403 || code == 451) return "refused";
+                }
+                catch (IOException) { }
+                catch (UriFormatException) { }
+            }
+            return "down";
+        }
+
+        public object Station(string id, string country)
+        {
+            var h = LiveStation(id, country);
             var streams = h.ContainsKey("streams") ? h["streams"] as Dictionary<string, object> : null;
             var markets = h.ContainsKey("markets") ? h["markets"] as System.Collections.ArrayList : null;
             var market = markets != null && markets.Count > 0 ? markets[0] as Dictionary<string, object> : null;
@@ -229,8 +346,11 @@ namespace IHeartRadioManager
                 var settings = Path.Combine(LogosDir, f.Key + ".json");
                 double fm = 0; try { fm = Convert.ToDouble(meta["fm"], CultureInfo.InvariantCulture); } catch { }
                 double vol = 1; try { vol = Convert.ToDouble(meta["volume"], CultureInfo.InvariantCulture); } catch { }
+                var info = meta.ContainsKey("streamInfo") ? meta["streamInfo"] as Dictionary<string, object> : null;
                 list.Add(new Dictionary<string, object>
                 {
+                    // US stations have no country in their address (.../zc1469.ogg, .../zc6270_ca.ogg)
+                    { "country", Country(Regex.Match(S(info, "streamURL"), @"/zc\d+_([a-z]{2})\.").Groups[1].Value) },
                     { "id", f.Key }, { "displayName", S(meta, "displayName") }, { "fm", fm }, { "volume", vol },
                     { "logo", File.Exists(logo) ? "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(logo)) : "" },
                     { "logoSettings", File.Exists(settings) ? File.ReadAllText(settings) : "" },
@@ -244,6 +364,7 @@ namespace IHeartRadioManager
             RequireGame();
             string id = S(p, "id");
             if (!Regex.IsMatch(id, @"^\d{1,8}$")) throw new Exception("bad station id");
+            string country = Country(S(p, "country"));
             string name = S(p, "displayName").Trim();
             if (name.Length == 0) throw new Exception("The station needs a name");
             double fm; double.TryParse(S(p, "fm"), NumberStyles.Float, CultureInfo.InvariantCulture, out fm);
@@ -272,7 +393,7 @@ namespace IHeartRadioManager
             Directory.CreateDirectory(folder);
             bool hasLogo = File.Exists(logoFile);
             WriteMetadata(Path.Combine(folder, "metadata.json"), name, fm, vol, hasLogo ? long.Parse(id) : -1,
-                          "http://127.0.0.1:" + BridgePort + "/zc" + id + ".ogg");   // the plugin sends Ogg Vorbis
+                          "http://127.0.0.1:" + BridgePort + "/zc" + id + (country == "us" ? "" : "_" + country) + ".ogg");   // the plugin sends Ogg Vorbis
             return ApplyLogos();
         }
 

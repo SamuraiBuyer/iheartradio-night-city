@@ -1,6 +1,6 @@
-IHEART RADIO - Cyberpunk 2077 (v2.1.1)
+IHEART RADIO - Cyberpunk 2077 (v2.2.0)
 ======================================
-Any iHeartRadio station as an in-game radio station - car radio, pocket radio and the radios in Night City -
+Any iHeartRadio station (USA, Canada, Australia, New Zealand, Mexico) as an in-game radio station - car radio, pocket radio and the radios in Night City -
 with its logo redrawn in the style of the game's own station logos, and the song on air under NOW PLAYING.
 Stations are added and removed with the Station Manager: no reinstalling the mod.
 
@@ -23,7 +23,9 @@ Manual: copy the "bin" and "red4ext" folders into your Cyberpunk 2077 folder.
 
 ADD YOUR STATIONS - IN-GAME (In-game Station Manager version)
 Open the Cyber Engine Tweaks overlay (the key you picked when CET started) and find the "iHeart Radio" window.
-1. ADD STATION, search by station name, call letters or city (Z100, Los Angeles), click a station.
+1. ADD STATION, pick the country, search by station name, call letters or city (Z100, Los Angeles), click a station.
+   Canadian stations may only play if you're in Canada. The mod warns you when a station refuses the connection, but
+   it can't always tell.
 2. Name, frequency and logo are filled in; the preview shows the logo. Pick another logo style if one reads
    better, or change INVERT / LINE GAP.
 3. INSTALL STATION, then restart the game and tune in. Logos go in at the restart too (the game keeps its logo
@@ -73,6 +75,9 @@ src\plugin   RED4ext plugin (build.bat - Visual Studio C++): Bridge.cpp the stre
 package.ps1  builds the plugin and the Station Manager app, and the release zips
 
 CHANGELOG
+2.2.0 - stations from Canada, Australia, New Zealand and Mexico, with a country picker
+        warns you when a station refuses connections from where you are (Canadian ones may only play in Canada)
+        fixed: the game could crash on stations that only have an HLS stream
 2.1.1 - works with game version 2.51 (2.1.0 stops the game at start on 2.51)
 2.1.0 - Station Manager inside the game (CET overlay), as its own download next to the app version
         no more ffmpeg: the plugin decodes the stations itself and sends Ogg Vorbis to the game

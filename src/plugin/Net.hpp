@@ -42,6 +42,11 @@ struct Json
 bool ParseJson(const std::string& aText, Json& aOut);
 std::string Quote(const std::string& s);   // JSON string literal
 
+// ------------------------------------------------------------------ iHeart's countries
+// Each country has its own catalogue on its own server; station ids are unique across all of them.
+bool ValidCountry(const std::string& aCountry);         // "us", "ca", "au", "nz", "mx"
+std::string Api(const std::string& aCountry);           // "https://api.iheart.com" (us), "https://ca.api.iheart.com", ...
+
 // ------------------------------------------------------------------ HTTP
 struct Http
 {

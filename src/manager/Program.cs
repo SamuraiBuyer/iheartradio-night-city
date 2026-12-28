@@ -178,8 +178,9 @@ namespace IHeartRadioManager
             switch (method)
             {
                 case "status": return backend.Status();
-                case "search": return backend.Search(s("q"));
-                case "station": return backend.Station(s("id"));
+                case "search": return backend.Search(s("q"), s("country"));
+                case "station": return backend.Station(s("id"), s("country"));
+                case "check": return backend.Check(s("id"), s("country"));
                 case "logo": return backend.Logo(s("url"));
                 case "list": return backend.List();
                 case "install": return backend.Install(p);

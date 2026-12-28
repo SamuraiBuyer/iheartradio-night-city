@@ -11,8 +11,10 @@
 // Requests and answers are JSON:
 //   Call:   {"op":"status"} {"op":"list"}                                                   (quick, answered at once)
 //           {"op":"preview","id":"1469","key":"solid"|"current","invert":false,"gap":3,"size":64}
-//   Begin:  {"op":"search","q":"z100"} {"op":"thumb","url":"https://i.iheart.com/...","size":40}
-//           {"op":"station","id":"1469","gap":3} {"op":"styles","gap":3}
+//   ("country" is us, ca, au, nz or mx; us when left out)
+//   Begin:  {"op":"search","q":"z100","country":"us"} {"op":"thumb","url":"https://i.iheart.com/...","size":40}
+//           {"op":"station","id":"1469","country":"us","gap":3} {"op":"styles","gap":3}
+//           {"op":"check","id":"1469","country":"us"} -> "stream":"ok"|"refused"|"down"
 //           {"op":"install",...} {"op":"remove","id":"1469"} {"op":"removeAll"}          (run in the background)
 //   Poll(ticket): "" while running, then the answer once.
 #pragma once
