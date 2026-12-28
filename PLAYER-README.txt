@@ -28,9 +28,9 @@ Open the Cyber Engine Tweaks overlay (the key you picked when CET started) and f
    it can't always tell.
 2. Name, frequency and logo are filled in; the preview shows the logo. Pick another logo style if one reads
    better, or change INVERT / LINE GAP.
-3. INSTALL STATION, then restart the game and tune in. Logos go in at the restart too (the game keeps its logo
-   file open while it runs).
-Click a station under MY STATIONS to change it or REMOVE it.
+3. INSTALL STATION, then click "Reload all mods" in the Cyber Engine Tweaks overlay and tune in. No game restart
+   needed, except for the new logo: it shows up the next time the game starts (the game keeps its logo file open).
+Click a station under MY STATIONS to change it or REMOVE it, then reload all mods again.
 
 ADD YOUR STATIONS - STATION MANAGER APP (version for the Station Manager app)
 The Station Manager is a standalone app (not a mod), downloaded separately:

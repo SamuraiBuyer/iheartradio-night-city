@@ -3,7 +3,8 @@
 -- Everything that needs the internet or makes logos runs in the plugin (red4ext\plugins\iHeartRadio\iHeartRadio.dll),
 -- which this talks to through three functions, with JSON in and out (see the plugin's Stations.hpp):
 --   IHeartRadio.Call(request)  quick answers       IHeartRadio.Begin(request) -> ticket      IHeartRadio.Poll(ticket)
--- New stations and logos show up the next time the game starts (RadioExt and the game load them at startup).
+-- Station changes show up after "Reload all mods" in CET (RadioExt reads its stations again), or a game restart.
+-- New logos need the restart: the game keeps the logo archive open while it runs.
 --
 -- Drawing: ImGui can't show web pages or pictures, so the app's look (src/manager/ui/style.css) is rebuilt with
 -- ImGui's draw list: frames, cut-corner buttons, letter-spaced titles, and the logos as runs of small rectangles.
@@ -431,7 +432,7 @@ local function save()
             s.installedLogo = logo == "style" or (logo == "keep" and s.installedLogo)
             if logo == "style" then s.savedKey = s.choice; s.choice = "keep"; s.previews = {} end
         end
-        say(string.upper(name) .. " SAVED - RESTART TO TUNE IN")
+        say(string.upper(name) .. " SAVED - RELOAD ALL MODS IN CET")
     end)
 end
 
@@ -441,7 +442,7 @@ local function removeStation(id, name)
         refresh()
         view = "search"
         setup = nil
-        say(string.upper(name) .. " REMOVED - IT'S GONE AFTER THE NEXT RESTART")
+        say(string.upper(name) .. " REMOVED - RELOAD ALL MODS IN CET")
     end)
 end
 
@@ -517,7 +518,7 @@ local function drawFooter(wx, wy, W, H)
     local y = wy + H - 40
     ImGui.ImDrawListAddLine(dl, wx + 24, y - 8, wx + W - 24, y - 8, u32(C.redDim), 1)
     -- left: the note; right: the disclaimer, and REMOVE ALL STATIONS (two clicks) left of it
-    local note = "CHANGES SHOW UP AFTER A GAME RESTART"
+    local note = "AFTER CHANGES: RELOAD ALL MODS IN CET"
     local nw = spaced(wx + 24, y + 7, F * 0.62, C.muted, note, 1)
     local disclaimer = "NOT AFFILIATED WITH IHEARTMEDIA OR CD PROJEKT RED"
     local dw = spacedW(disclaimer, F * 0.62, 1)
