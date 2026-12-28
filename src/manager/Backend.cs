@@ -15,7 +15,7 @@ namespace IHeartRadioManager
 {
     public class Backend
     {
-        public const string Version = "2.1.0";
+        public const string Version = "2.1.1";
         const int BridgePort = 8925;
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 

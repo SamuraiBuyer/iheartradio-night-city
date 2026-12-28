@@ -20,7 +20,8 @@ from [Releases](../../releases/latest). App and mod versions go together: use th
 
 The Station Manager is a standalone app, not a mod: don't install it with Vortex.
 
-1. Install the mod from Nexus Mods first (it needs Cyber Engine Tweaks, RED4ext and RadioExt).
+1. Install the mod from Nexus Mods first (it needs Cyberpunk 2077 2.51, and the Cyber Engine Tweaks, RED4ext and RadioExt
+   versions made for it).
 2. Download the Station Manager zip, right-click it > **Extract All**, and extract it anywhere (for example your
    Documents folder).
 3. Open the **iHeart Radio Station Manager** folder and run `iHeartRadioManager.exe`. If Windows says

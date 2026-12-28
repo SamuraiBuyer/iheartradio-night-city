@@ -1,4 +1,4 @@
-IHEART RADIO - Cyberpunk 2077 (v2.1.0)
+IHEART RADIO - Cyberpunk 2077 (v2.1.1)
 ======================================
 Any iHeartRadio station as an in-game radio station - car radio, pocket radio and the radios in Night City -
 with its logo redrawn in the style of the game's own station logos, and the song on air under NOW PLAYING.
@@ -12,7 +12,7 @@ TWO VERSIONS - PICK ONE
 Both play the stations the same way, and both make the same station files, so you can switch later.
 
 REQUIREMENTS
-- Cyberpunk 2077 2.x, Cyber Engine Tweaks, RED4ext
+- Cyberpunk 2077 2.51, with the Cyber Engine Tweaks, RED4ext (1.32 or newer) and RadioExt versions made for it
 - RadioExt (nexusmods.com/cyberpunk2077/mods/4591)
 - Internet connection while playing
 - App version only: Windows 10/11 with the Edge WebView2 Runtime (built into Windows 11)
@@ -73,6 +73,7 @@ src\plugin   RED4ext plugin (build.bat - Visual Studio C++): Bridge.cpp the stre
 package.ps1  builds the plugin and the Station Manager app, and the release zips
 
 CHANGELOG
+2.1.1 - works with game version 2.51 (2.1.0 stops the game at start on 2.51)
 2.1.0 - Station Manager inside the game (CET overlay), as its own download next to the app version
         no more ffmpeg: the plugin decodes the stations itself and sends Ogg Vorbis to the game
         (the same build works through CrossOver / Wine)

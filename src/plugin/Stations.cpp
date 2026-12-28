@@ -29,7 +29,7 @@ namespace Stations
 {
 namespace
 {
-constexpr const char* kVersion = "2.1.0";
+constexpr const char* kVersion = "2.1.1";
 constexpr int kBridgePort = 8925;
 constexpr const char* kLogoFormat = "3";   // logos_format.txt: archive layout (3 = uncompressed), same as the app
 

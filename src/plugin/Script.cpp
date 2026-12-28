@@ -33,7 +33,7 @@ void ReturnString(RED4ext::CString* aOut, const std::string& aValue)
     RED4ext::CRTTISystem::Get()->GetType("String")->Assign(aOut, &value);
 }
 
-void Call(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, RED4ext::CString* aOut, int64_t)
+void Call(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, RED4ext::CString* aOut, const RED4ext::rtti::IType*)
 {
     RED4ext::CString request;
     RED4ext::GetParameter(aFrame, &request);
@@ -41,7 +41,7 @@ void Call(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, RED4ext::CString*
     ReturnString(aOut, Stations::Call(request.c_str()));
 }
 
-void Begin(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, int32_t* aOut, int64_t)
+void Begin(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, int32_t* aOut, const RED4ext::rtti::IType*)
 {
     RED4ext::CString request;
     RED4ext::GetParameter(aFrame, &request);
@@ -51,7 +51,7 @@ void Begin(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, int32_t* aOut, i
         RED4ext::CRTTISystem::Get()->GetType("Int32")->Assign(aOut, &ticket);
 }
 
-void Poll(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, RED4ext::CString* aOut, int64_t)
+void Poll(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, RED4ext::CString* aOut, const RED4ext::rtti::IType*)
 {
     int32_t ticket = 0;
     RED4ext::GetParameter(aFrame, &ticket);
